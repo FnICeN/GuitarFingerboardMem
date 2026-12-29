@@ -1,5 +1,44 @@
 import { id, midi, mod, positions, type Pos } from './theory'
-export type Mode = 'find' | 'read' | 'chord' | 'lesson'
+export type Mode = 'find' | 'read' | 'chord' | 'lesson' | 'all'
+export type Scope = { lo: number; hi: number; string: number } // -1 means all six strings
+export type AllAttempt = Scope & { selected: Pos[] }
+
+export function inScope(p: Pos, scope: Scope) {
+  return p.f >= scope.lo && p.f <= scope.hi && (scope.string === -1 || scope.string === p.s)
+}
+
+export function noteGroups(scope: Scope) {
+  const groups = new Map<number, Pos[]>()
+  for (const p of positions(scope.lo, scope.hi)) {
+    if (!inScope(p, scope)) continue
+    const pc = mod(midi(p))
+    if (!groups.has(pc)) groups.set(pc, [])
+    groups.get(pc)!.push(p)
+  }
+  return groups
+}
+
+// Rebuild only the target pitch class when replaying a large practice history.
+function targetsFor(target: Pos, scope: Scope) {
+  const result: Pos[] = []
+  const first = scope.string === -1 ? 0 : scope.string
+  const last = scope.string === -1 ? 5 : scope.string
+  for (let s = first; s <= last; s++) {
+    const start = scope.lo + mod(midi(target) - midi({ s, f: scope.lo }))
+    for (let f = start; f <= scope.hi; f += 12) result.push({ s, f })
+  }
+  return result
+}
+
+export function gradeAll(expected: Pos[], selected: Pos[]) {
+  const answer = new Set(expected.map(id))
+  const picks = new Set(selected.map(id))
+  const hits = expected.filter((p) => picks.has(id(p)))
+  const missing = expected.filter((p) => !picks.has(id(p)))
+  const extra = selected.filter((p) => !answer.has(id(p)))
+  return { hits, missing, extra, ok: expected.length > 0 && !missing.length && !extra.length }
+}
+
 export type Entry = Pos & {
   uid: string
   time: number
@@ -9,6 +48,7 @@ export type Entry = Pos & {
   ms: number | null
   hint: boolean
   real: boolean
+  attempt?: AllAttempt
 }
 export type Draft = Omit<Entry, 'uid' | 'time'>
 export function record(data: Draft): Entry {
@@ -36,14 +76,34 @@ export function decode(input: string): Entry[] {
       !int(e.time, 1, Date.now() + 86400000) ||
       !int(e.s, 0, 5) ||
       !int(e.f, 0, 24) ||
-      !['find', 'read', 'chord', 'lesson'].includes(e.mode) ||
+      !['find', 'read', 'all', 'chord', 'lesson'].includes(e.mode) ||
       ![e.ok, e.hint, e.real].every((x) => typeof x === 'boolean') ||
       !(e.audio === null || typeof e.audio === 'boolean') ||
       !(e.ms === null || int(e.ms, 0, 86400000))
     )
       throw Error('备份中有无效记录')
     const { uid, time, s, f, mode, ok, hint, real, audio, ms } = e
-    result.set(uid, { uid, time, s, f, mode, ok, hint, real, audio, ms })
+    const row: Entry = { uid, time, s, f, mode, ok, hint, real, audio, ms }
+    if (mode === 'all') {
+      const { lo, hi, string, selected } = e.attempt ?? {}
+      const scope = { lo, hi, string }
+      if (
+        real ||
+        audio !== null ||
+        !int(lo, 0, 24) ||
+        !int(hi, lo, 24) ||
+        !int(string, -1, 5) ||
+        !inScope(row, scope) ||
+        !Array.isArray(selected) ||
+        selected.length > 150 ||
+        !selected.every((p) => p && int(p.s, 0, 5) && int(p.f, 0, 24) && inScope(p, scope)) ||
+        new Set(selected.map(id)).size !== selected.length ||
+        gradeAll(targetsFor(row, scope), selected).ok !== ok
+      )
+        throw Error('找全音名的记录无效')
+      row.attempt = { ...scope, selected: selected.map(({ s, f }: Pos) => ({ s, f })) }
+    }
+    result.set(uid, row)
   }
   return [...result.values()]
 }
@@ -88,27 +148,43 @@ export function summary(rows: Entry[]) {
   const speed = median(latest.filter((e) => !e.real))
   return rows.length < 2 ? 0 : pct < 0.6 ? 1 : pct < 0.85 || (speed ?? 0) > 4500 ? 2 : 3
 }
-export const isPosition = (e: Entry) => e.mode === 'find' || e.mode === 'read'
+export const isPosition = (e: Entry) => e.mode === 'find' || e.mode === 'read' || e.mode === 'all'
 export function byPosition(rows: Entry[]) {
   const map = new Map<string, Entry[]>()
-  for (const row of rows) {
+  function add(row: Entry) {
     const k = id(row)
     if (!map.has(k)) map.set(k, [])
     map.get(k)!.push(row)
+  }
+  for (const row of rows) {
+    if (!row.attempt) {
+      add(row)
+      continue
+    }
+    // Store a single question, but evaluate each position independently on the heatmap.
+    const expected = targetsFor(row, row.attempt)
+    const { hits, missing, extra } = gradeAll(expected, row.attempt.selected)
+    const single = { ...row, attempt: undefined, ms: null }
+    for (const p of hits) add({ ...single, ...p, ok: true })
+    for (const p of [...missing, ...extra]) add({ ...single, ...p, ok: false })
   }
   return map
 }
 export function choose(
   rows: Entry[],
-  mode: Mode,
+  mode: 'find' | 'read',
   lo: number,
   hi: number,
   string: number,
   previous?: Pos,
 ) {
-  const history = rows.filter((e) => e.mode === mode)
+  const history = rows.filter((e) => e.mode === mode || (mode === 'find' && e.mode === 'all'))
   const map = byPosition(history)
-  const last = history.slice(-3).map(id)
+  // An all-note record's anchor is not necessarily a position the learner selected.
+  const last = history
+    .filter((e) => e.mode === mode)
+    .slice(-3)
+    .map(id)
   const now = Date.now()
   const pool = positions(lo, hi).filter((p) => string === -1 || p.s === string)
   const score = (p: Pos) => {
@@ -133,7 +209,4 @@ export function checkPosition(target: Pos, selected: Pos, detected: number | nul
     ok: id(target) === id(selected),
     audio: detected === null ? null : detected === midi(target),
   }
-}
-export function matching(target: Pos, lo: number, hi: number) {
-  return positions(lo, hi).filter((p) => p.s === target.s && mod(midi(p)) === mod(midi(target)))
 }

@@ -128,10 +128,68 @@ require('node:fs').mkdirSync(out, { recursive: true })
     }
     await page.getByText('完成一轮练习').waitFor()
     await click('再练一轮')
+    await click('找全音名')
+    await page.getByLabel('最高练习品', { exact: true }).selectOption({ label: '12 品' })
+    const targetNote = page.getByLabel('目标音', { exact: true })
+    await targetNote.selectOption({ label: 'E' })
+    const es = [
+      [1, 0],
+      [1, 12],
+      [2, 5],
+      [3, 9],
+      [4, 2],
+      [5, 7],
+      [6, 0],
+      [6, 12],
+    ]
+    for (const [s, f] of es) await pos(s, f)
+    await pos(2, 6)
+    await pos(2, 6)
+    assert.equal(await page.locator('[data-pos][aria-pressed=true]').count(), 8)
+    await click('提交答案')
+    await page.getByText('全部找对！').waitFor()
+    await click('逐个试听')
+    await click('下一题')
+    await page.waitForTimeout(450)
+    assert.equal(await page.locator('.flash').count(), 0)
+    await pos(6, 0)
+    await pos(1, 1)
+    await click('提交答案')
+    await page.getByText('漏选 7 处').waitFor()
+    assert.match(await text(), /错选 1 处/)
+    await capture('all-notes')
+    await tab(4)
+    await click('找全音名')
+    assert.equal(await page.locator('.log').count(), 17)
+    assert.equal(await page.locator('.spot.filled,.openCell.filled').count(), 9)
+    const [mixed] = await Promise.all([page.waitForEvent('download'), click('导出备份')])
+    await page.locator('input[type=file]').setInputFiles(await mixed.path())
+    await page.getByText(/新增 0 条，跳过已存在的 17 条记录/).waitFor()
+    await click('确认合并')
+    await tab(1)
+    await click('找全音名')
+    await page.getByLabel('练习弦', { exact: true }).selectOption('3')
+    await targetNote.selectOption({ label: 'C' })
+    assert.ok(await page.locator('[data-pos="1-1"]').isDisabled())
+    await pos(3, 5)
+    await pos(3, 17)
+    await click('提交答案')
+    await page.getByText('全部找对！').waitFor()
+    await click('下一题')
+    await page.getByLabel('限时', { exact: true }).selectOption({ label: '5 秒' })
+    await pos(3, 17)
+    await page.getByText(/时间到/).waitFor({ timeout: 7500 })
+    assert.match(await text(), /漏选 · 3 弦 5 品/)
+    await page.getByLabel('限时', { exact: true }).selectOption({ label: '不限时' })
+    await page.getByLabel('最高练习品', { exact: true }).selectOption({ label: '1 品' })
+    assert.equal(await targetNote.inputValue(), '0')
+    assert.deepEqual(await targetNote.locator('option').allTextContents(), ['随机', 'G', 'G♯'])
+    await page.getByLabel('练习弦', { exact: true }).selectOption('0')
     for (const width of [320, 390, 768, 1024]) {
       await page.setViewportSize({ width, height: 850 })
       for (let i = 0; i < 5; i++) {
         await tab(i)
+        if (i === 1) await click('找全音名')
         const overflow = await page.evaluate(() => [
           document.documentElement.scrollWidth,
           ...Array.from(
@@ -146,7 +204,7 @@ require('node:fs').mkdirSync(out, { recursive: true })
     }
     assert.deepEqual(errors, [])
     console.log(
-      'OK: board, practice, denied mic, 60 CAGED combinations, chord handoff, persisted records, backup merge, mobile widths',
+      'OK: board, practice, find all, mic, 60 CAGED combinations, chord handoff, persisted records, backup merge, mobile widths',
     )
   } finally {
     await browser.close()

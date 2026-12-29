@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useMemo } from 'react'
 import {
   ArrowRight,
   CheckCircle2,
@@ -25,10 +25,10 @@ import {
   strings,
   type Pos,
 } from './theory'
-import { choose, checkPosition, type Draft } from './progress'
+import { choose, checkPosition, gradeAll, noteGroups, type Draft } from './progress'
 import { microphone, stopNotes } from './audio'
 
-type Mode = 'read' | 'find'
+type Mode = 'read' | 'find' | 'all'
 type Result = { answer: Pos | number | null; ok: boolean }
 export function Practice({ p }: { p: Shared }) {
   const { d, entries } = p
@@ -39,6 +39,11 @@ export function Practice({ p }: { p: Shared }) {
   const [scores, collect] = useState<Draft[]>([])
   const [mode, setMode] = useState<Mode>('find')
   const [q, target] = useState(() => choose(entries, 'find', 0, d.max, -1))
+  const [fixed, setFixed] = useState(-1)
+  const [selected, select] = useState<Pos[]>([])
+  const all = mode === 'all'
+  const groups = useMemo(() => noteGroups({ lo, hi, string: string - 1 }), [lo, hi, string])
+  const available = [...groups.keys()].sort((a, b) => a - b)
   const [res, result] = useState<Result | null>(null),
     [hint, setHint] = useState(false)
   const [limit, setLimit] = useState(0),
@@ -55,6 +60,8 @@ export function Practice({ p }: { p: Shared }) {
   const matched = mod(midi(q)),
     name = note(matched, d.flats)
   const shape = caged(matched, d.max)[guide - 1]
+  const expected = groups.get(matched) ?? []
+  const grade = gradeAll(expected, selected)
   const real = mic && mode === 'find'
   const audioOn = real && !done && !res
   useEffect(() => {
@@ -101,7 +108,8 @@ export function Practice({ p }: { p: Shared }) {
     }, 150)
     return () => clearInterval(timer)
   }, [limit, q, done, res, real])
-  function next(restart = false, k = kind, s = string, a = lo, b = hi, l = limit) {
+  function next(restart = false, k = kind, s = string, a = lo, b = hi, l = limit, wanted = fixed) {
+    p.stopPlayback()
     if (!restart && scores.length >= 10) {
       finish(true)
       return
@@ -110,9 +118,26 @@ export function Practice({ p }: { p: Shared }) {
       collect([])
       finish(false)
     }
-    const m = k === 2 ? 'read' : k === 1 ? 'find' : !restart && mode === 'find' ? 'read' : 'find'
+    const m =
+      k === 3
+        ? 'all'
+        : k === 2
+          ? 'read'
+          : k === 1
+            ? 'find'
+            : !restart && mode === 'find'
+              ? 'read'
+              : 'find'
     setMode(m)
-    target(choose(entries, m, a, b, s - 1, q))
+    if (m === 'all') {
+      const options = noteGroups({ lo: a, hi: b, string: s - 1 })
+      const fixedNote = options.has(wanted) ? wanted : -1
+      setFixed(fixedNote)
+      const pool = [...options.keys()].filter((pc) => restart || options.size === 1 || pc !== matched)
+      const pc = fixedNote < 0 ? pool[Math.floor(Math.random() * pool.length)] : fixedNote
+      target({ ...options.get(pc)![0] })
+    } else target(choose(entries, m, a, b, s - 1, q))
+    select([])
     setHint(false)
     setGuide(0)
     result(null)
@@ -124,8 +149,11 @@ export function Practice({ p }: { p: Shared }) {
   }
   function submit(answer: Pos | number | null) {
     if (res || done) return
-    const ok =
-      typeof answer === 'number' ? answer === matched : !!answer && checkPosition(q, answer, null).ok
+    const ok = all
+      ? grade.ok
+      : typeof answer === 'number'
+        ? answer === matched
+        : !!answer && checkPosition(q, answer, null).ok
     const elapsed = real
       ? first.current
         ? first.current - start.current
@@ -139,11 +167,12 @@ export function Practice({ p }: { p: Shared }) {
       ms: elapsed === null ? null : Math.max(0, Math.min(elapsed, 86400000)),
       audio: heard === null ? null : heard === midi(q),
       real,
+      ...(all && { attempt: { lo, hi, string: string - 1, selected } }),
     }
     p.save(row)
     collect((old) => [...old, row])
     result({ answer, ok })
-    if (!real) p.sound([q])
+    if (!real && !all) p.sound([q])
   }
   function toggleMic() {
     if (!mic && mode === 'read') next(false, 1)
@@ -160,8 +189,9 @@ export function Practice({ p }: { p: Shared }) {
   }
   const a = Math.max(lo, Math.min(Math.floor(q.f / 12) * 12, hi - 11)),
     b = Math.min(hi, a + 11)
-  const question =
-    mode === 'find'
+  const question = all
+    ? '找出' + (string ? '第 ' + string + ' 弦' : '全部弦') + ' ' + lo + '–' + hi + ' 品的所有 ' + name
+    : mode === 'find'
       ? '在 ' + (q.s + 1) + ' 弦 ' + a + '–' + b + ' 品找到 ' + name
       : place(q) + ' 是什么音？'
   const sum = scores.filter((r) => r.ok && !r.hint).length
@@ -191,7 +221,7 @@ export function Practice({ p }: { p: Shared }) {
         <Seg
           active={kind}
           label="练习方向"
-          items={['混合', '找位置', '认音名']}
+          items={['混合', '找位置', '认音名', '找全音名']}
           change={(k) => {
             setKind(k)
             if (k !== 1) listen(false)
@@ -247,16 +277,31 @@ export function Practice({ p }: { p: Shared }) {
               第 {Math.min(scores.length + (res ? 0 : 1), 10)} / 10 题　·　独立答对 {sum} 题
             </div>
             <h2>{question}</h2>
+            {all && !res && (
+              <p aria-live="polite">已选 {selected.length} 处 · 再点一次可取消，选好后提交。</p>
+            )}
           </div>
           {!!limit && (
             <b>
               <Timer size={17} /> {remaining} 秒
             </b>
           )}
-          <button className={mic ? 'primary' : 'secondary'} disabled={!!res} onClick={toggleMic}>
-            {mic ? <MicOff size={16} /> : <Mic size={16} />}
-            {mic ? '关闭听音' : '开启真琴找音'}
-          </button>
+          {all ? (
+            <div className="field">
+              <span>目标音</span>
+              <Picker
+                label="目标音"
+                items={['随机', ...available.map((n) => note(n, d.flats))]}
+                value={available.indexOf(fixed) + 1}
+                onChange={(v) => next(true, kind, string, lo, hi, limit, available[v - 1] ?? -1)}
+              />
+            </div>
+          ) : (
+            <button className={mic ? 'primary' : 'secondary'} disabled={!!res} onClick={toggleMic}>
+              {mic ? <MicOff size={16} /> : <Mic size={16} />}
+              {mic ? '关闭听音' : '开启真琴找音'}
+            </button>
+          )}
         </div>
         {err && <p role="alert">{err}</p>}
         {real && (
@@ -285,9 +330,18 @@ export function Practice({ p }: { p: Shared }) {
         {hint && !res && (
           <p>
             提示 ·{' '}
-            {mode === 'read'
-              ? '从空弦 ' + note(midi({ s: q.s, f: 0 })) + ' 向上数 ' + q.f + ' 个半音。'
-              : '目标在第 ' + Math.max(a, q.f - 2) + ' 至 ' + Math.min(b, q.f + 2) + ' 品。'}{' '}
+            {all
+              ? '共 ' +
+                expected.length +
+                ' 处。' +
+                strings
+                  .filter((s) => expected.some((pos) => pos.s === s))
+                  .map((s) => s + 1 + ' 弦 ' + expected.filter((pos) => pos.s === s).length + ' 处')
+                  .join('，') +
+                '。'
+              : mode === 'read'
+                ? '从空弦 ' + note(midi({ s: q.s, f: 0 })) + ' 向上数 ' + q.f + ' 个半音。'
+                : '目标在第 ' + Math.max(a, q.f - 2) + ' 至 ' + Math.min(b, q.f + 2) + ' 品。'}{' '}
             已标记为辅助作答。
           </p>
         )}
@@ -295,16 +349,37 @@ export function Practice({ p }: { p: Shared }) {
       <Board
         lo={lo}
         hi={hi}
-        focus={mode === 'read' || res ? q.f : Math.floor((a + b) / 2)}
+        focus={all ? lo : mode === 'read' || res ? q.f : Math.floor((a + b) / 2)}
+        activeString={all ? string - 1 : -1}
+        pressed={all && !res ? selected : undefined}
         locked={!res}
         flat={d.flats}
         lit={p.lit}
         onPick={(pos) => {
           if (res) p.sound([pos])
-          else if (mode === 'find') submit(pos)
+          else if (all) {
+            const picked = selected.some((x) => id(x) === id(pos))
+            select(picked ? selected.filter((x) => id(x) !== id(pos)) : [...selected, pos])
+            if (picked) p.stopPlayback()
+            else p.sound([pos])
+          } else if (mode === 'find') submit(pos)
           else if (id(pos) === id(q)) p.sound([q])
         }}
         mark={(pos) => {
+          if (all) {
+            if (string && pos.s !== string - 1) return
+            const picked = selected.some((x) => id(x) === id(pos))
+            const correct = mod(midi(pos)) === matched
+            if (res) {
+              if (picked) return correct ? { label: '✓', color: 0 } : { label: '×', color: 4 }
+              if (correct) return { label: name, color: 1, outline: true }
+              return
+            }
+            if (picked) return { label: '✓', color: 2, outline: true }
+            if (shape?.ps.some((x) => id(x) === id(pos)))
+              return tone(pos, matched, 0, { ...d, labels: '音程' })
+            return
+          }
           if (id(q) === id(pos) && (mode === 'read' || res))
             return { label: res ? name : '?', color: 0, outline: true }
           if (res && typeof res.answer === 'object' && res.answer && id(res.answer) === id(pos))
@@ -330,10 +405,44 @@ export function Practice({ p }: { p: Shared }) {
       {res ? (
         <div className="between resultBar">
           <div aria-live="polite">
-            <b className={res.ok ? 'good' : 'bad'}>
-              {res.answer === null ? '时间到' : res.ok ? '回答正确' : '再记一次'}
-            </b>
-            　{place(q)} · {pitchName(midi(q), d.flats)}
+            {all ? (
+              <>
+                <b className={res.ok ? 'good' : 'bad'}>
+                  {res.answer === null ? '时间到 · ' : ''}
+                  {res.ok ? '全部找对！' : '再记一次'}
+                </b>
+                <div className="legend allLegend">
+                  <span className="c0">
+                    <b />
+                    找对 {grade.hits.length} 处
+                  </span>
+                  <span className="c1">
+                    <b />
+                    漏选 {grade.missing.length} 处
+                  </span>
+                  <span className="c4">
+                    <b />
+                    错选 {grade.extra.length} 处
+                  </span>
+                </div>
+                {!!grade.missing.length && <p>漏选 · {grade.missing.map(place).join('、')}</p>}
+                {!!grade.extra.length && (
+                  <p>
+                    错选 ·{' '}
+                    {grade.extra
+                      .map((pos) => place(pos) + '（' + note(midi(pos), d.flats) + '）')
+                      .join('、')}
+                  </p>
+                )}
+              </>
+            ) : (
+              <>
+                <b className={res.ok ? 'good' : 'bad'}>
+                  {res.answer === null ? '时间到' : res.ok ? '回答正确' : '再记一次'}
+                </b>
+                　{place(q)} · {pitchName(midi(q), d.flats)}
+              </>
+            )}
             {real && (
               <p>
                 {heard === null ? '音高未检测，不计分' : heard === midi(q) ? '音高正确' : '音高不符'} ·
@@ -342,9 +451,19 @@ export function Practice({ p }: { p: Shared }) {
             )}
           </div>
           <div className="row">
-            <button className="textBtn" onClick={() => p.sound([q])}>
+            <button
+              className="textBtn"
+              onClick={() =>
+                all
+                  ? p.sound(
+                      [...expected].sort((x, y) => midi(x) - midi(y)),
+                      0.38,
+                    )
+                  : p.sound([q])
+              }
+            >
               <Volume2 size={17} />
-              试听
+              {all ? '逐个试听' : '试听'}
             </button>
             <button className="primary" onClick={() => next()}>
               {scores.length === 10 ? '本轮总结' : '下一题'}
@@ -369,10 +488,29 @@ export function Practice({ p }: { p: Shared }) {
               }}
             />
           </div>
-          <button className="textBtn" onClick={() => next(true)}>
-            <RotateCcw size={16} />
-            重开本轮
-          </button>
+          {all ? (
+            <div className="row smallgap">
+              <button
+                className="textBtn"
+                disabled={!selected.length}
+                onClick={() => {
+                  p.stopPlayback()
+                  select([])
+                }}
+              >
+                <RotateCcw size={16} />
+                清空选择
+              </button>
+              <button className="primary" disabled={!selected.length} onClick={() => submit(matched)}>
+                提交答案
+              </button>
+            </div>
+          ) : (
+            <button className="textBtn" onClick={() => next(true)}>
+              <RotateCcw size={16} />
+              重开本轮
+            </button>
+          )}
         </div>
       )}
     </section>

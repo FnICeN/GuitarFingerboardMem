@@ -134,6 +134,8 @@ export function Board({
   onPick,
   focus,
   locked = false,
+  activeString = -1,
+  pressed,
   lit = [],
   desc = '吉他指板',
   flat = false,
@@ -144,11 +146,15 @@ export function Board({
   onPick?: (p: Pos) => void
   focus?: number
   locked?: boolean
+  activeString?: number
+  pressed?: Pos[]
   lit?: Pos[]
   desc?: string
   flat?: boolean
 }) {
   const scroll = useRef<HTMLDivElement>(null)
+  const enabled = (s: number) => !!onPick && (activeString === -1 || s === activeString)
+  const selected = pressed && new Set(pressed.map(id))
   const frets = range(Math.max(1, lo), hi),
     count = frets.length
   const jump = (amount: number) =>
@@ -173,7 +179,8 @@ export function Board({
       <button
         className={cls}
         key={id(p)}
-        disabled={!onPick}
+        disabled={!enabled(p.s)}
+        aria-pressed={selected?.has(id(p))}
         aria-label={place(p) + (locked ? '' : ' ' + note(midi(p), flat))}
         onClick={() => onPick?.(p)}
         data-pos={id(p)}
@@ -198,7 +205,8 @@ export function Board({
               return (
                 <button
                   key={s}
-                  disabled={!!lo || !onPick}
+                  disabled={!!lo || !enabled(s)}
+                  aria-pressed={lo ? undefined : selected?.has(id(p))}
                   data-pos={lo ? undefined : id(p)}
                   className={
                     'openCell ' +
@@ -209,7 +217,9 @@ export function Board({
                   aria-label={lo ? s + 1 + ' 弦' : place(p)}
                   onClick={() => onPick?.(p)}
                 >
-                  <span>{!lo && m?.label !== undefined ? m.label : note(midi(p))}</span>
+                  <span>
+                    {!lo && m?.label !== undefined ? m.label : pressed ? s + 1 + '弦' : note(midi(p))}
+                  </span>
                 </button>
               )
             })}

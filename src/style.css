@@ -574,6 +574,15 @@ main {
   position: relative;
   outline-offset: -4px;
 }
+.spot:disabled {
+  background: #0d07089c;
+}
+.openCell:disabled[aria-pressed] {
+  color: #96a19d;
+}
+.allLegend {
+  margin: 6px 0;
+}
 .spot:not(:disabled):hover:before {
   content: '';
   background: #fffbdf42;

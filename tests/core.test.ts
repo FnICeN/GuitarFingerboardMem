@@ -28,7 +28,118 @@ import {
   persist,
   record,
   summary,
+  noteGroups,
+  gradeAll,
+  byPosition,
 } from '../src/progress'
+
+test('find all spans six strings and multiple octaves, including both bounds', () => {
+  const groups = noteGroups({ lo: 0, hi: 12, string: -1 })
+  const es = groups.get(4)!
+  assert.deepEqual(
+    es.map((p) => [p.s + 1, p.f]),
+    [
+      [1, 0],
+      [1, 12],
+      [2, 5],
+      [3, 9],
+      [4, 2],
+      [5, 7],
+      [6, 0],
+      [6, 12],
+    ],
+  )
+  assert.equal(gradeAll(es, [...es].reverse()).ok, true)
+  assert.equal(gradeAll(es, [...es, { s: 4, f: 2 }]).ok, false)
+  assert.equal(gradeAll(es, es.slice(1)).ok, false)
+  assert.equal(gradeAll(es, []).ok, false)
+  assert.deepEqual(noteGroups({ lo: 3, hi: 20, string: 2 }).get(0), [
+    { s: 2, f: 5 },
+    { s: 2, f: 17 },
+  ])
+  assert.deepEqual([...noteGroups({ lo: 3, hi: 4, string: 0 }).keys()], [7, 8])
+})
+test('one all-note question grades hits, omissions and wrong picks separately after backup', () => {
+  const scope = { lo: 0, hi: 12, string: 5 }
+  const expected = noteGroups(scope).get(4)!
+  const selected = [
+    { s: 5, f: 0 },
+    { s: 5, f: 1 },
+  ]
+  const grade = gradeAll(expected, selected)
+  assert.deepEqual(grade, {
+    ok: false,
+    hits: [selected[0]],
+    missing: [{ s: 5, f: 12 }],
+    extra: [selected[1]],
+  })
+  const row = record({
+    ...expected[0],
+    mode: 'all',
+    real: false,
+    audio: null,
+    hint: false,
+    ms: 3000,
+    ok: grade.ok,
+    attempt: { ...scope, selected },
+  })
+  const rows = decode(encode([row, row]))
+  assert.deepEqual(rows, [row])
+  const map = byPosition(rows)
+  assert.equal(map.get('5-0')![0].ok, true)
+  assert.equal(map.get('5-12')![0].ok, false)
+  assert.equal(map.get('5-1')![0].ok, false)
+  assert.equal(map.size, 3)
+  assert.equal(map.get('5-0')![0].ms, null)
+  // The missed octave is the only weak position in this review window.
+  assert.equal(choose(rows, 'find', 2, 12, 5).f, 12)
+  assert.throws(() => decode(encode([{ ...row, audio: true }])))
+  assert.throws(() => decode(encode([{ ...row, real: true }])))
+  assert.throws(() =>
+    decode(encode([{ ...row, attempt: { ...scope, selected: [selected[0], selected[0]] } }])),
+  )
+  assert.throws(() => decode(encode([{ ...row, ok: true }])))
+  assert.throws(() => decode(encode([{ ...row, attempt: { ...scope, selected: [{ s: 0, f: 0 }] } }])))
+})
+
+test('backup replay agrees with the board for every pitch in mixed old and new records', () => {
+  const old = record({
+    s: 0,
+    f: 1,
+    mode: 'read',
+    real: false,
+    audio: null,
+    hint: false,
+    ms: 810,
+    ok: true,
+  })
+  for (const string of [-1, 0, 1, 2, 3, 4, 5]) {
+    for (const [lo, hi] of [
+      [0, 24],
+      [0, 12],
+      [5, 17],
+      [11, 13],
+      [19, 24],
+    ]) {
+      const scope = { lo, hi, string }
+      for (const ps of noteGroups(scope).values()) {
+        const row = record({
+          ...ps[0],
+          mode: 'all',
+          real: false,
+          audio: null,
+          hint: false,
+          ms: 2600,
+          ok: true,
+          attempt: { ...scope, selected: ps },
+        })
+        const restored = decode(encode([old, row]))
+        assert.deepEqual(restored, [old, row])
+        assert.equal(byPosition([restored[1]]).size, ps.length)
+      }
+    }
+  }
+})
 
 test('standard tuning, octave pattern and scale spelling', () => {
   assert.deepEqual(tuning, [64, 59, 55, 50, 45, 40])

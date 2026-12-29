@@ -16,6 +16,7 @@ export type Shared = {
   setShape: (n: number) => void
   go: (i: number) => void
   sound: (notes: Pos[], gap?: number) => void
+  stopPlayback: () => void
   lit: Pos[]
   save: (e: Draft) => void
 }

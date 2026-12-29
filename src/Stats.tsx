@@ -2,7 +2,7 @@ import { useMemo, useState, type ChangeEvent } from 'react'
 import { Download, Upload, ArrowRight } from 'lucide-react'
 import { Board, Seg } from './Board'
 import { today, Dialog, type Shared } from './shared'
-import { id, midi, pitchName, place, type Pos } from './theory'
+import { id, midi, note, pitchName, place, type Pos } from './theory'
 import {
   byPosition,
   summary,
@@ -29,7 +29,8 @@ export function Stats({ p, add }: { p: Shared; add: (rows: Entry[]) => void }) {
   const [incoming, preview] = useState<{ rows: Entry[]; duplicates: number }>()
   const all = p.entries
   const rows = useMemo(
-    () => all.filter((e) => isPosition(e) && (mode === 0 || e.mode === (mode === 1 ? 'find' : 'read'))),
+    () =>
+      all.filter((e) => isPosition(e) && (mode === 0 || e.mode === ['', 'find', 'read', 'all'][mode])),
     [all, mode],
   )
   const groups = useMemo(() => byPosition(rows), [rows])
@@ -80,7 +81,12 @@ export function Stats({ p, add }: { p: Shared; add: (rows: Entry[]) => void }) {
       <section className="panel workbench">
         <div className="between tools">
           <h3>指板熟练度</h3>
-          <Seg label="记忆方向" items={['综合', '找位置', '认音名']} active={mode} change={setMode} />
+          <Seg
+            label="记忆方向"
+            items={['综合', '找位置', '认音名', '找全音名']}
+            active={mode}
+            change={setMode}
+          />
         </div>
         <Board
           flat={p.d.flats}
@@ -130,6 +136,7 @@ export function Stats({ p, add }: { p: Shared; add: (rows: Entry[]) => void }) {
         </p>
         <p className="fine">
           今日练习包含和弦与自测。热力图根据最近 8 次位置作答计算，辅助作答单独标记，未检测音高不计分。
+          找全音名按整题计分，热力图分别记录各位置的对错。
         </p>
       </section>
       <section className="panel stack history">
@@ -167,8 +174,30 @@ export function Stats({ p, add }: { p: Shared; add: (rows: Entry[]) => void }) {
                   minute: '2-digit',
                 })}
               </span>
-              <b>{{ read: '认音名', find: '找位置', chord: '和弦构建', lesson: '换调自测' }[e.mode]}</b>
-              <span>{isPosition(e) ? place(e) : '—'}</span>
+              <b>
+                {
+                  {
+                    read: '认音名',
+                    find: '找位置',
+                    all: '找全音名',
+                    chord: '和弦构建',
+                    lesson: '换调自测',
+                  }[e.mode]
+                }
+              </b>
+              <span>
+                {e.attempt
+                  ? note(midi(e), p.d.flats) +
+                    ' · ' +
+                    (e.attempt.string < 0 ? '' : e.attempt.string + 1 + '弦 ') +
+                    e.attempt.lo +
+                    '–' +
+                    e.attempt.hi +
+                    '品'
+                  : isPosition(e)
+                    ? place(e)
+                    : '—'}
+              </span>
               <span className={e.ok ? 'good' : 'bad'}>
                 {e.hint ? '辅助 · ' : ''}
                 {e.ok ? '正确' : '错误'}

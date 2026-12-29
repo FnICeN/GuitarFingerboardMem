@@ -315,6 +315,7 @@ function App() {
     setShape,
     go,
     sound,
+    stopPlayback: clear,
     lit,
     save: (row) => add([record(row)]),
   }
